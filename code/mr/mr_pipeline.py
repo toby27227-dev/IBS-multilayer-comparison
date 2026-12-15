@@ -1,15 +1,10 @@
-"""两样本孟德尔随机化（Two-sample MR）：MiBioGen 菌属 → IBS 风险 (GCST90016564)。
-
-暴露（instruments）：MBG.allHits.p1e4.txt 中属级 p<1e-5 SNPs；
-  无 LD 参考面板 → 距离法剪枝（±1 Mb 窗口保留最小 p，近似去 LD，见局限说明）。
-结局：GWAS Catalog harmonised (34741163-GCST90016564-EFO_0000555.h.tsv.gz)；
-  hm_rsid 匹配 + 等位基因协调（含链翻转；回文 SNP 保守剔除）。
-方法：IVW（随机效应，delta 法 SE，Cochran Q 检验异质性）/ 加权中位数（bootstrap SE）/
-  MR-Egger（截距 = 水平多效性检验）/ leave-one-out 稳健性 / F 统计量。
-输出：results/mr_results.csv、results/mr_instruments_harmonized.csv
-"""
+# -*- coding: utf-8 -*-
+"""Two-sample MR with real LD clumping (1000G EUR panel) instead of distance pruning."""
 import csv
 import gzip
+import subprocess
+import sys
+import tempfile
 import warnings
 from pathlib import Path
 
@@ -17,83 +12,91 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-warnings.filterwarnings('ignore')
+warnings.filterwarnings("ignore")
 
 ROOT = Path.cwd()
-MR = ROOT / 'IBS/mr'
-DATA = MR / 'data'
-OUT = MR / 'results'
+MR = ROOT / "IBS/mr"
+DATA = MR / "data"
+OUT = MR / "results"
+REF = MR / "ld_ref" / "EUR"
+PLINK = MR / "bin" / "plink.exe"
 OUT.mkdir(exist_ok=True)
 RNG = np.random.default_rng(7)
 
 P_EXP = 1e-5
-CLUMP_KB = 1000
-COMP = {'A': 'T', 'T': 'A', 'C': 'G', 'G': 'C'}
+CLUMP_KB = 10000
+CLUMP_R2 = 0.001
+COMP = {"A": "T", "T": "A", "C": "G", "G": "C"}
 
-EXPOSURES = [
-    'Clostridiumsensustricto1', 'Roseburia', 'Blautia', 'Eubacteriumrectalegroup',
-    'Eubacteriumhalliigroup', 'Bifidobacterium', 'Desulfovibrio', 'Anaerostipes',
-    'Methanobrevibacter', 'Faecalibacterium', 'Barnesiella', 'Dorea', 'Romboutsia',
-    'Coprococcus1', 'Coprococcus2', 'Coprococcus3', 'Alistipes', 'Fusicatenibacter',
-    'Parabacteroides', 'Gordonibacter', 'Adlercreutzia', 'Lachnospira',
-    'Lachnoclostridium', 'Oscillibacter', 'Dialister', 'Bacteroides', 'Akkermansia',
-]
-CELL_NAME = {
-    'Clostridiumsensustricto1': 'Clostridium', 'Roseburia': 'Roseburia', 'Blautia': 'Blautia',
-    'Eubacteriumrectalegroup': 'Eubacterium', 'Eubacteriumhalliigroup': 'Eubacterium',
-    'Bifidobacterium': 'Bifidobacterium', 'Desulfovibrio': 'Desulfovibrio',
-    'Anaerostipes': 'Anaerostipes', 'Methanobrevibacter': 'Methanobrevibacter',
-    'Faecalibacterium': 'Faecalibacterium', 'Barnesiella': 'Barnesiella', 'Dorea': 'Dorea',
-    'Romboutsia': 'Romboutsia', 'Coprococcus1': 'Coprococcus', 'Coprococcus2': 'Coprococcus',
-    'Coprococcus3': 'Coprococcus', 'Alistipes': 'Alistipes',
-    'Fusicatenibacter': 'Fusicatenibacter', 'Parabacteroides': 'Parabacteroides',
-    'Gordonibacter': 'Gordonibacter', 'Adlercreutzia': 'Adlercreutzia',
-    'Lachnospira': 'Lachnospira', 'Lachnoclostridium': 'Lachnoclostridium',
-    'Oscillibacter': 'Oscillibacter', 'Dialister': 'Dialister', 'Bacteroides': 'Bacteroides',
-    'Akkermansia': 'Akkermansia',
-}
-
-print('=== 1. 读取 MiBioGen 工具变量 ===')
-rows = []
-with open(DATA / 'MBG.allHits.p1e4.txt', encoding='utf-8') as f:
-    r = csv.DictReader(f, delimiter='\t')
-    for row in r:
-        b = row['bac']
-        if not b.startswith('genus.'):
-            continue
-        nm = b[len('genus.'):].split('.id.')[0].lstrip('.')
-        if nm not in EXPOSURES:
-            continue
-        rows.append(dict(taxon=nm, chr=int(row['chr']), bp=int(row['bp']),
-                         rsid=row['rsID'], ea=row['eff.allele'], oa=row['ref.allele'],
-                         beta=float(row['beta']), se=float(row['SE']),
-                         p=float(row['P.weightedSumZ']), n=int(row['N'])))
-inst = pd.DataFrame(rows)
-print('p<1e-4 命中:', len(inst), '| taxa:', inst['taxon'].nunique())
-inst = inst[inst['p'] < P_EXP].copy()
-inst['f_stat'] = inst['beta'] ** 2 / inst['se'] ** 2
-print('p<1e-5:', len(inst), '| F>10 占比: %.1f%%' % (100 * (inst['f_stat'] > 10).mean()))
+sys.path.insert(0, str(MR))
 
 
-def prune(df, kb=CLUMP_KB):
-    keep = []
-    for _, g in df.sort_values('p').groupby('chr', sort=False):
-        taken = []
-        for _, r in g.iterrows():
-            if all(abs(r['bp'] - bp) > kb * 1000 for bp in taken):
-                taken.append(r['bp'])
-                keep.append(r['rsid'])
-    return df[df['rsid'].isin(keep)]
+def read_instruments():
+    rows = []
+    with open(DATA / "MBG.allHits.p1e4.txt", encoding="utf-8") as f:
+        r = csv.DictReader(f, delimiter="\t")
+        for row in r:
+            b = row["bac"]
+            if not b.startswith("genus."):
+                continue
+            nm = b[len("genus."):].split(".id.")[0].lstrip(".")
+            rows.append(dict(taxon=nm, chr=int(row["chr"]), bp=int(row["bp"]),
+                             rsid=row["rsID"], ea=row["eff.allele"], oa=row["ref.allele"],
+                             beta=float(row["beta"]), se=float(row["SE"]),
+                             p=float(row["P.weightedSumZ"]), n=int(row["N"])))
+    inst = pd.DataFrame(rows)
+    inst = inst[inst["p"] < P_EXP].copy()
+    inst["f_stat"] = inst["beta"] ** 2 / inst["se"] ** 2
+    return inst
 
 
-inst = prune(inst)
-print('距离剪枝后:', len(inst), 'SNPs |', inst.groupby('taxon')['rsid'].count().to_dict())
+def clump(inst):
+    """PLINK 1.9 --clump against the 1000G EUR panel; one run per genus."""
+    kept = []
+    log = []
+    for taxon, g in inst.groupby("taxon"):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            snp = td / "snp.txt"
+            g[["rsid", "p"]].rename(columns={"rsid": "SNP", "p": "P"}).to_csv(
+                snp, sep="\t", index=False)
+            cmd = [str(PLINK), "--bfile", str(REF), "--clump", str(snp),
+                   "--clump-p1", "1e-5", "--clump-r2", str(CLUMP_R2),
+                   "--clump-kb", str(CLUMP_KB), "--out", str(td / "c"),
+                   "--allow-no-sex", "--silent"]
+            p = subprocess.run(cmd, capture_output=True, text=True)
+            cl = td / "c.clumped"
+            if not cl.exists():
+                print(f"  !! {taxon}: no clumped output; rc={p.returncode}\n{p.stderr[-400:]}")
+                kept.extend(g["rsid"].tolist())
+                log.append((taxon, len(g), len(g), "clump-failed"))
+                continue
+            res = pd.read_csv(cl, sep=r"\s+")
+            subs = res["SNP"].tolist()
+            kept.extend(subs)
+            log.append((taxon, len(g), len(subs), ",".join(str(x) for x in res["TOTAL"][:0])))
+            print(f"  {taxon:26s} {len(g):4d} -> {len(subs):3d} independent")
+    out = inst[inst["rsid"].isin(kept)].copy()
+    pd.DataFrame(log, columns=["taxon", "n_in", "n_out", "note"]).to_csv(
+        OUT / "mr_clump_log.csv", index=False)
+    return out
 
-print('\n=== 2. 读取 IBS 结局 (harmonised) ===')
-OUTCOME = DATA / 'GCST90016564_harmonised.tsv.gz'
-with gzip.open(OUTCOME, 'rt', encoding='utf-8') as f:
-    head = pd.read_csv(f, sep='\t', nrows=5, low_memory=False)
-print('columns:', list(head.columns))
+
+print("=== 1. instruments ===")
+inst = read_instruments()
+print("p<1e-5:", len(inst), "| taxa:", inst["taxon"].nunique(),
+      "| F>10: %.1f%%" % (100 * (inst["f_stat"] > 10).mean()))
+
+print("\n=== 2. LD clumping (1000G EUR, r2<0.001, 10 Mb) ===")
+inst = clump(inst)
+print("after clumping:", len(inst), "SNPs |",
+      inst.groupby("taxon")["rsid"].count().to_dict())
+inst.to_csv(OUT / "mr_instruments_clumped.csv", index=False)
+
+print("\n=== 3. outcome ===")
+OUTCOME = DATA / "GCST90016564_harmonised.tsv.gz"
+with gzip.open(OUTCOME, "rt", encoding="utf-8") as f:
+    head = pd.read_csv(f, sep="\t", nrows=5, low_memory=False)
 lc = {c.lower(): c for c in head.columns}
 
 
@@ -104,61 +107,57 @@ def col(*names):
     return None
 
 
-rs_c = col('hm_rsid', 'rsid')
-ea_c = col('hm_effect_allele', 'effect_allele')
-oa_c = col('hm_other_allele', 'other_allele')
-b_c = col('hm_beta', 'beta')
-se_c = col('hm_standard_error', 'standard_error', 'se')
-or_c = col('hm_odds_ratio', 'odds_ratio')
-eaf_c = col('hm_effect_allele_frequency', 'effect_allele_frequency', 'hm_effect_allele_freq')
-print('detected:', rs_c, ea_c, oa_c, b_c, se_c, or_c, eaf_c)
+rs_c = col("hm_rsid", "rsid")
+ea_c = col("hm_effect_allele", "effect_allele")
+oa_c = col("hm_other_allele", "other_allele")
+b_c = col("hm_beta", "beta")
+se_c = col("hm_standard_error", "standard_error", "se")
+or_c = col("hm_odds_ratio", "odds_ratio")
+eaf_c = col("hm_effect_allele_frequency", "effect_allele_frequency", "hm_effect_allele_freq")
 need = list(dict.fromkeys([c for c in [rs_c, ea_c, oa_c, b_c, se_c, or_c, eaf_c] if c]))
-keep_rs = set(inst['rsid'])
-print('需匹配 rsID:', len(keep_rs))
+keep_rs = set(inst["rsid"])
 parts = []
-with gzip.open(OUTCOME, 'rt', encoding='utf-8') as f:
-    reader = pd.read_csv(f, sep='\t', usecols=need, chunksize=2_000_000, low_memory=False)
+with gzip.open(OUTCOME, "rt", encoding="utf-8") as f:
+    reader = pd.read_csv(f, sep="\t", usecols=need, chunksize=2_000_000, low_memory=False)
     for ch in reader:
         ch = ch[ch[rs_c].isin(keep_rs)]
         if len(ch):
             parts.append(ch)
 out2 = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=need)
-print('结局命中行:', len(out2))
-out2 = out2.dropna(subset=[rs_c])
-out2 = out2.drop_duplicates(subset=[rs_c])
+out2 = out2.dropna(subset=[rs_c]).drop_duplicates(subset=[rs_c])
 if b_c is None and or_c is not None:
-    out2['_b'] = np.log(out2[or_c])
-    b_c = '_b'
-    se_c = col('hm_standard_error', 'standard_error', 'se')
-m = inst.merge(out2, left_on='rsid', right_on=rs_c, how='inner')
-print('暴露-结局 rsID 共同:', len(m), '/', len(inst))
+    out2["_b"] = np.log(out2[or_c])
+    b_c = "_b"
+    se_c = col("hm_standard_error", "standard_error", "se")
+m = inst.merge(out2, left_on="rsid", right_on=rs_c, how="inner")
+print("exposure-outcome matched:", len(m), "/", len(inst))
 
-print('\n=== 3. 等位基因协调 ===')
+print("\n=== 4. harmonisation ===")
 records = []
 for _, r in m.iterrows():
     ea_o, oa_o = str(r[ea_c]).upper(), str(r[oa_c]).upper()
-    bx, by, sy = r['beta'], r[b_c], r[se_c]
+    bx, by, sy = r["beta"], r[b_c], r[se_c]
     if by is None or not np.isfinite(by) or not np.isfinite(sy):
         continue
-    if ea_o == r['ea'] and oa_o == r['oa']:
+    if ea_o == r["ea"] and oa_o == r["oa"]:
         pass
-    elif ea_o == r['oa'] and oa_o == r['ea']:
+    elif ea_o == r["oa"] and oa_o == r["ea"]:
         by = -by
-    elif ea_o == COMP.get(r['ea']) and oa_o == COMP.get(r['oa']):
+    elif ea_o == COMP.get(r["ea"]) and oa_o == COMP.get(r["oa"]):
         pass
-    elif ea_o == COMP.get(r['oa']) and oa_o == COMP.get(r['ea']):
+    elif ea_o == COMP.get(r["oa"]) and oa_o == COMP.get(r["ea"]):
         by = -by
     else:
         continue
-    palindromic = (ea_o in 'AT' and oa_o in 'AT') or (ea_o in 'CG' and oa_o in 'CG')
+    palindromic = (ea_o in "AT" and oa_o in "AT") or (ea_o in "CG" and oa_o in "CG")
     if palindromic:
         continue
-    records.append(dict(taxon=r['taxon'], rsid=r['rsid'], chr=r['chr'], bp=r['bp'],
-                        ea=r['ea'], oa=r['oa'], bx=bx, sx=r['se'], by=by, sy=sy,
-                        p_exp=r['p'], n_exp=r['n'], f_stat=r['f_stat']))
+    records.append(dict(taxon=r["taxon"], rsid=r["rsid"], chr=r["chr"], bp=r["bp"],
+                        ea=r["ea"], oa=r["oa"], bx=bx, sx=r["se"], by=by, sy=sy,
+                        p_exp=r["p"], n_exp=r["n"], f_stat=r["f_stat"]))
 h = pd.DataFrame(records)
-print('协调后:', len(h), 'SNPs |', h.groupby('taxon')['rsid'].count().to_dict())
-h.to_csv(OUT / 'mr_instruments_harmonized.csv', index=False)
+print("harmonised:", len(h), "SNPs |", h.groupby("taxon")["rsid"].count().to_dict())
+h.to_csv(OUT / "mr_instruments_harmonized_clumped.csv", index=False)
 
 
 def ratio_stats(bx, by, sx, sy):
@@ -217,20 +216,34 @@ def egger(bx, by, sx, sy):
     return float(beta[1]), float(se_s), p_s, float(beta[0]), float(se_i), p_i
 
 
-print('\n=== 4. MR 估计 ===')
+print("\n=== 5. MR estimates ===")
+CELL_NAME = {
+    "Clostridiumsensustricto1": "Clostridium", "Roseburia": "Roseburia", "Blautia": "Blautia",
+    "Eubacteriumrectalegroup": "Eubacterium", "Eubacteriumhalliigroup": "Eubacterium",
+    "Bifidobacterium": "Bifidobacterium", "Desulfovibrio": "Desulfovibrio",
+    "Anaerostipes": "Anaerostipes", "Methanobrevibacter": "Methanobrevibacter",
+    "Faecalibacterium": "Faecalibacterium", "Barnesiella": "Barnesiella", "Dorea": "Dorea",
+    "Romboutsia": "Romboutsia", "Coprococcus1": "Coprococcus", "Coprococcus2": "Coprococcus",
+    "Coprococcus3": "Coprococcus", "Alistipes": "Alistipes",
+    "Fusicatenibacter": "Fusicatenibacter", "Parabacteroides": "Parabacteroides",
+    "Gordonibacter": "Gordonibacter", "Adlercreutzia": "Adlercreutzia",
+    "Lachnospira": "Lachnospira", "Lachnoclostridium": "Lachnoclostridium",
+    "Oscillibacter": "Oscillibacter", "Dialister": "Dialister", "Bacteroides": "Bacteroides",
+    "Akkermansia": "Akkermansia",
+}
+
 res = []
-for taxon, g in h.groupby('taxon'):
-    bx, by = g['bx'].values, g['by'].values
-    sx, sy = g['sx'].values, g['sy'].values
+for taxon, g in h.groupby("taxon"):
+    bx, by = g["bx"].values, g["by"].values
+    sx, sy = g["sx"].values, g["sy"].values
     n = len(g)
     rec = dict(taxon=taxon, cell_name=CELL_NAME.get(taxon, taxon), n_snp=n,
-               f_mean=float(np.mean(g['f_stat'])))
+               f_mean=float(np.mean(g["f_stat"])))
     if n >= 2:
         b, se, q, qp, r, rse = ivw(bx, by, sx, sy)
         rec.update(ivw_beta=b, ivw_se=se, ivw_or=float(np.exp(b)),
                    ivw_or_lo=float(np.exp(b - 1.96 * se)), ivw_or_hi=float(np.exp(b + 1.96 * se)),
-                   ivw_p=float(2 * (1 - stats.norm.cdf(abs(b / se)))),
-                   q=q, q_p=qp)
+                   ivw_p=float(2 * (1 - stats.norm.cdf(abs(b / se)))), q=q, q_p=qp)
         loo = []
         for i in range(n):
             m_ = np.ones(n, bool)
@@ -238,7 +251,7 @@ for taxon, g in h.groupby('taxon'):
             if m_.sum() >= 1:
                 b_loo, se_loo, *_ = ivw(bx[m_], by[m_], sx[m_], sy[m_])
                 loo.append(b_loo)
-        rec['loo_max_shift'] = float(np.max(np.abs(np.array(loo) - b))) if loo else np.nan
+        rec["loo_max_shift"] = float(np.max(np.abs(np.array(loo) - b))) if loo else np.nan
     if n >= 3:
         wm_b, wm_se, wm_p = weighted_median(bx, by, sx, sy)
         rec.update(wm_beta=wm_b, wm_or=float(np.exp(wm_b)), wm_se=wm_se, wm_p=wm_p)
@@ -248,14 +261,14 @@ for taxon, g in h.groupby('taxon'):
     res.append(rec)
 
 res = pd.DataFrame(res)
-bris = pd.read_csv(ROOT / 'IBS/gmrepo/results_bristol_genus/biomarkers.csv')
-sev = pd.read_csv(ROOT / 'IBS/gmrepo/results_clinical_severity/biomarkers.csv')
-res = res.merge(bris[['taxon', 'spearman', 'q']].rename(
-    columns={'taxon': 'cell_name', 'spearman': 'obs_rho_bristol', 'q': 'obs_q_bristol'}),
-    on='cell_name', how='left')
-res = res.merge(sev[['taxon', 'clr_effect', 'q']].rename(
-    columns={'taxon': 'cell_name', 'clr_effect': 'obs_effect_severity', 'q': 'obs_q_severity'}),
-    on='cell_name', how='left')
+bris = pd.read_csv(ROOT / "IBS/gmrepo/results_bristol_genus/biomarkers.csv")
+sev = pd.read_csv(ROOT / "IBS/gmrepo/results_clinical_severity/biomarkers.csv")
+res = res.merge(bris[["taxon", "spearman", "q"]].rename(
+    columns={"taxon": "cell_name", "spearman": "obs_rho_bristol", "q": "obs_q_bristol"}),
+    on="cell_name", how="left")
+res = res.merge(sev[["taxon", "clr_effect", "q"]].rename(
+    columns={"taxon": "cell_name", "clr_effect": "obs_effect_severity", "q": "obs_q_severity"}),
+    on="cell_name", how="left")
 
 
 def bh(p):
@@ -274,11 +287,10 @@ def bh(p):
     return q
 
 
-res['ivw_fdr'] = bh(res['ivw_p'])
-res = res.sort_values('ivw_p')
-res.to_csv(OUT / 'mr_results.csv', index=False)
-pd.set_option('display.width', 250)
-cols_show = ['cell_name', 'taxon', 'n_snp', 'ivw_or', 'ivw_p', 'ivw_fdr', 'wm_p',
-             'egger_p', 'egger_intercept_p', 'q_p', 'obs_rho_bristol', 'obs_q_bristol']
-print(res[cols_show].to_string(index=False))
-print('\nsaved:', OUT / 'mr_results.csv')
+res["ivw_fdr"] = bh(res["ivw_p"])
+res = res.sort_values("ivw_p")
+res.to_csv(OUT / "mr_results_clumped.csv", index=False)
+pd.set_option("display.width", 250)
+print(res[["cell_name", "taxon", "n_snp", "ivw_or", "ivw_p", "ivw_fdr"]].to_string(index=False))
+print("\nmin FDR:", round(float(res["ivw_fdr"].min()), 4))
+print("saved:", OUT / "mr_results_clumped.csv")
