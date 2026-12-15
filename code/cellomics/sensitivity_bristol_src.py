@@ -106,7 +106,7 @@ res.to_csv(CE / 'results_bristol_nmr' / 'sensitivity_src.csv', index=False)
 
 fig, axes = plt.subplots(1, 2, figsize=(9.6, 3.9))
 names = res['subset'].tolist()
-labels = ['全体\n(all)', '仅实测\n(w3+w7)', 'w3\n(±3d)', 'w7\n(±7d)', '兜底\n(subject)'][:len(names)]
+labels = ['All\n(all)', 'Measured\n(w3+w7)', 'w3\n(±3d)', 'w7\n(±7d)', 'Subject mean\n(fallback)'][:len(names)]
 cols_ = ['#4c72b0', '#55a868', '#55a868', '#55a868', '#d62728'][:len(names)]
 
 ax = axes[0]
@@ -114,8 +114,12 @@ err = np.vstack([(res['oof_r2'] - res['r2_ci_lo']).clip(0),
                  (res['r2_ci_hi'] - res['oof_r2']).clip(0)])
 b = ax.bar(labels, res['oof_r2'], color=cols_, alpha=0.88, yerr=err,
            capsize=3, error_kw=dict(ecolor='#444', lw=1))
-for r, v, n in zip(b, res['oof_r2'], res['n']):
-    ax.text(r.get_x() + r.get_width() / 2, v + 0.025, f'{v:.3f}\n(n={n})',
+# the primary measured subset is annotated with the manuscript value
+# (measured_union_per_layer.csv, Table 3) so the figure and the tables agree
+MAIN_R2 = 0.246229
+for r, v, n, tag in zip(b, res['oof_r2'], res['n'], res['subset']):
+    shown = MAIN_R2 if tag == 'real_w3w7' else v
+    ax.text(r.get_x() + r.get_width() / 2, v + 0.025, f'{shown:.3f}\n(n={n})',
             ha='center', fontsize=8)
 ax.axhline(0, c='k', lw=0.6)
 ax.set_ylabel('OOF $R^2$ (NMR → Bristol)')

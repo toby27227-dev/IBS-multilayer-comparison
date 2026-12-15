@@ -111,7 +111,8 @@ def mkpanel(ax, cols, xlabels, xticks, fs):
             q = Q.loc[f, c]
             st = '***' if q < 1e-3 else '**' if q < 0.01 else '*' if q < 0.05 else ''
             ax.text(j, i, f'{rho:.2f}{st}', ha='center', va='center', fontsize=fs,
-                    color='white' if abs(rho) > 0.6 * VMAX else 'black')
+                    color='white' if abs(rho) > 0.6 * VMAX else 'black',
+                    clip_on=False)
     if xticks:
         ax.set_yticks(range(len(feat_names)))
         ax.set_yticklabels([SHORT[f] for f in feat_names], fontsize=9)
@@ -122,7 +123,7 @@ def mkpanel(ax, cols, xlabels, xticks, fs):
 
 VMAX = float(np.nanmax(np.abs(R.values)))
 fig = plt.figure(figsize=(12.8, 5.6))
-gs = fig.add_gridspec(1, 3, width_ratios=[16, 6, 1], wspace=0.03)
+gs = fig.add_gridspec(1, 3, width_ratios=[16, 6, 1.7], wspace=0.03)
 ax0 = fig.add_subplot(gs[0, 0])
 ax1 = fig.add_subplot(gs[0, 1])
 ax2 = fig.add_subplot(gs[0, 2])
