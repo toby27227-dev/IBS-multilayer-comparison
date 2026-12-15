@@ -248,7 +248,7 @@ for col, c in [('score_F16', '#d62728'), ('score_R11', '#ff7f0e')]:
             label=f'{col} AUC={metrics[col]["auc_D_vs_C"]:.3f}')
 ax.plot([0, 1], [0, 1], ls='--', color='gray', lw=0.8)
 ax.set_xlabel('FPR'); ax.set_ylabel('TPR')
-ax.set_title('B  Zero-shot ROC: Diarrhea vs Constipation')
+ax.set_title('B  Zero-shot ROC: Diarrhea vs Constipation+Mixed')
 ax.legend(fontsize=8, loc='lower right', frameon=False)
 
 ax = axes[1, 0]
