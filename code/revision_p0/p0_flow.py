@@ -37,7 +37,7 @@ ax = axes[0]
 ax.set_ylim(0, 6.4)
 ax.set_title('A  Cell 2020 discovery cohort', fontsize=11, fontweight='bold', loc='left', pad=4)
 box(ax, 0.7, 5.25, 8.6, 0.95,
-    'Cell 2020 cohort\n464 labeled samples / 75 subjects\n'
+    'Cell 2020 cohort\n464 labelled samples / 75 subjects\n'
     'IBS-D 169 | IBS-C 142 | Healthy 153',
     fc='#e8eef8', ec='#365f91', fs=8.8, weight='bold')
 arrow(ax, (5.0, 5.25), (5.0, 4.72))
@@ -73,34 +73,35 @@ box(ax, 5.10, 0.62, 4.70, 1.18,
     'IBS-SSS: 250 / 51',
     fc='#eef8ef', ec='#4f8a5b', fs=8.1)
 ax.text(5.0, 0.18,
-        'Missing from 464 labeled samples: genus/species 7; KO/KEGG 5; NMR 19; Bristol 23.\n'
+        'Missing from 464 labelled samples: genus/species 7; KO/KEGG 5; NMR 19; Bristol 23.\n'
         'Layer intersections are not identical (genus and KO/KEGG overlap = 453 samples).',
         ha='center', va='center', fontsize=7.2, color='#555', linespacing=1.3)
 
-# Panel B: Jacobs 2023
+# Panel B: Jacobs 2023 (centered main flow, Excluded as right branch)
 ax = axes[1]
 ax.set_ylim(0, 6.2)
 ax.set_title('B  Jacobs 2023 external validation', fontsize=11, fontweight='bold', loc='left', pad=4)
-box(ax, 1.1, 5.05, 8.8, 0.95,
+box(ax, 1.0, 5.05, 8.0, 0.95,
     'Jacobs 2023 cohort\n368 samples\n'
     'Control 139 (BH=Normal) | C 89 | D 84 | M 37 | Unspecified 19',
     fc='#e8eef8', ec='#365f91', fs=8.5, weight='bold')
-box(ax, 1.1, 3.55, 4.8, 0.95,
+box(ax, 2.5, 3.55, 5.0, 0.95,
     'Primary external evaluation\n210 samples\nC 89 | D 84 | M 37',
     fc='#eef3fb', ec='#4a6fa5', fs=8.6)
-box(ax, 6.2, 3.62, 3.6, 0.82,
-    'Excluded from primary\nControl 139 (BH=Normal)\nUnspecified 19',
-    fc='#fdf1e7', ec='#c47a3d', fs=7.6)
-box(ax, 1.1, 2.18, 4.8, 0.88,
+box(ax, 7.7, 3.62, 2.2, 0.82,
+    'Excluded\nControl 139\nUnspecified 19',
+    fc='#fdf1e7', ec='#c47a3d', fs=7.0)
+box(ax, 2.5, 2.18, 5.0, 0.88,
     'D vs C sensitivity\n173 samples\nC 89 | D 84',
     fc='#eef3fb', ec='#4a6fa5', fs=8.6)
-box(ax, 1.1, 0.62, 8.8, 1.05,
+box(ax, 1.0, 0.62, 8.0, 1.05,
     'Zero-shot transfer: Cell 2020 (NMR n=424) → Jacobs 2023\n'
     'No target labels used for fitting or feature selection',
     fc='#eef8ef', ec='#4f8a5b', fs=8.2)
-arrow(ax, (3.5, 5.05), (3.5, 4.50))
-arrow(ax, (3.5, 3.55), (3.5, 3.06))
-arrow(ax, (8.0, 5.05), (8.0, 4.44))
+arrow(ax, (5.0, 5.05), (5.0, 4.50))
+arrow(ax, (5.0, 3.55), (5.0, 3.06))
+arrow(ax, (5.0, 2.18), (5.0, 1.67))
+arrow(ax, (8.0, 5.05), (8.8, 4.44))
 ax.text(5.0, 0.18,
         'Primary endpoint D vs C+M (n=210); sensitivity D vs C (n=173).',
         ha='center', va='center', fontsize=7.4, color='#555')
